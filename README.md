@@ -119,6 +119,18 @@ kde-plasma-island/
 
 ---
 
+## Support my work
+
+I'm an independent developer from Indonesia, where the government sucks, the cost of living keeps rising, and developers still need to eat.
+
+If you enjoy Plasma Island, consider supporting my work. Your donation keeps me fed, caffeinated, and motivated to build more cool open-source projects.
+
+Every coffee counts.
+
+[Support me on Ko-fi](https://ko-fi.com/anzu483169)
+
+---
+
 ## License
 
 Licensed under the [GPL-2.0-or-later](LICENSE) license. See [`metadata.json`](metadata.json) for plugin metadata.
