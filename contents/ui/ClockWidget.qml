@@ -1,14 +1,54 @@
 // ClockWidget.qml — Plasma Island for KDE Plasma 6
 // Anti-Jitter: Uses OpenType Tabular Numbers (tnum) + TextMetrics-measured fixed width
 import QtQuick
-import org.kde.plasma.components as PC3
+import "../config" as IslandConfig
+import org.kde.plasma.core as PlasmaCore
+import org.kde.plasma.plasmoid
 
 Item {
     id: root
+    required property var config
+    signal detailsRequested()
+    IslandConfig.Translations { id: translations }
+    activeFocusOnTab: true
+    Accessible.role: Accessible.Button
+    Accessible.name: translations.i18n("Open calendar")
+    Accessible.onPressAction: detailsRequested()
+    Keys.onReturnPressed: detailsRequested()
+    Keys.onEnterPressed: detailsRequested()
+    Keys.onSpacePressed: detailsRequested()
+    Rectangle {
+        anchors.fill: parent
+        anchors.margins: -3
+        radius: 10
+        color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b,
+            click.pressed ? 0.18 : click.containsMouse && (root.config.hoverEffects ?? true) ? 0.1 : 0)
+        border.color: root.foreground
+        border.width: root.activeFocus ? 1 : 0
+    }
+    MouseArea {
+        id: click
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onClicked: {
+            tip.hideToolTip()
+            root.detailsRequested()
+        }
+        PlasmaCore.ToolTipArea {
+            id: tip
+            anchors.fill: parent
+            active: root.config.showTooltips !== false
+            location: Plasmoid.location ?? PlasmaCore.Types.Floating
+            mainText: translations.i18n("Open calendar")
+            interactive: false
+        }
+    }
 
-    readonly property bool use24h:      plasmoid.configuration.clockUse24h
-    readonly property bool showSeconds: plasmoid.configuration.clockShowSeconds
-    readonly property bool isLight:     plasmoid.configuration.themeMode === "light"
+    readonly property bool use24h:      root.config.clockUse24h
+    readonly property bool showSeconds: root.config.clockShowSeconds
+    property bool isLight: root.config.themeMode === "light"
+    property color foreground: isLight ? "#18181b" : "white"
     property real uiScale: 1.0
 
     TextMetrics {
@@ -21,8 +61,7 @@ Item {
     implicitWidth:  Math.ceil(Math.max(timeMetrics.advanceWidth, dateLabel.contentWidth) + Math.round(4 * uiScale))
     implicitHeight: Math.max(col.implicitHeight, Math.round(34 * uiScale))
 
-    property string _lastTime: ""
-    property string _lastDateKey: ""
+    property date now: new Date()
 
     function formatTime(now) {
         let h     = now.getHours()
@@ -42,26 +81,24 @@ Item {
         return Qt.formatDate(now, "ddd, d MMM")
     }
 
+    // Re-align each tick to wall time so delayed frames never accumulate drift.
+    function refresh() {
+        clockTimer.stop()
+        if (!visible) return
+        const current = new Date()
+        now = current
+        const period = showSeconds ? 1000 : 60000
+        clockTimer.interval = period - current.getTime() % period + 5
+        clockTimer.start()
+    }
+
+    Component.onCompleted: refresh()
+    onVisibleChanged: refresh()
+    onShowSecondsChanged: refresh()
     Timer {
         id: clockTimer
-        // 500 ms interval when showing seconds avoids skipping a second due to timer jitter
-        interval:         root.showSeconds ? 500 : 1000
-        running:          true
-        repeat:           true
-        triggeredOnStart: true
-        onTriggered: {
-            const now = new Date()
-            const tStr = root.formatTime(now)
-            if (tStr !== root._lastTime) {
-                root._lastTime = tStr
-                timeLabel.text = tStr
-            }
-            const dKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`
-            if (dKey !== root._lastDateKey) {
-                root._lastDateKey = dKey
-                dateLabel.text = root.formatDate(now)
-            }
-        }
+        objectName: "clockTimer"
+        onTriggered: root.refresh()
     }
 
     Column {
@@ -70,26 +107,27 @@ Item {
         width: parent.width
         spacing: 0
 
-        PC3.Label {
+        IslandLabel {
             id:                  timeLabel
             width:               parent.width
-            text:                root.formatTime(new Date())
-            font.pixelSize:      Math.round(14 * root.uiScale)
+            text:                root.formatTime(root.now)
+            font.pixelSize:      Math.round(15 * root.uiScale)
             font.weight:         Font.Bold
             // OpenType Tabular Numbers: all digits 0-9 share exact same width
             font.features:       { "tnum": 1 }
             horizontalAlignment: Text.AlignHCenter
-            color:               root.isLight ? "#18181b" : "white"
+            color:               root.foreground
         }
 
-        PC3.Label {
+        IslandLabel {
             id:                  dateLabel
             width:               parent.width
-            text:                root.formatDate(new Date())
+            text:                root.formatDate(root.now)
             font.pixelSize:      Math.round(10 * root.uiScale)
             font.weight:         Font.Normal
             horizontalAlignment: Text.AlignHCenter
-            color:               root.isLight ? Qt.rgba(0, 0, 0, 0.55) : Qt.rgba(1, 1, 1, 0.45)
+            color:               root.foreground
+            opacity:             0.72
             font.letterSpacing:  0.2 * root.uiScale
         }
     }

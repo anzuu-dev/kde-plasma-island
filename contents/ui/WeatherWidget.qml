@@ -1,22 +1,36 @@
 // WeatherWidget.qml — Plasma Island for KDE Plasma 6
 // Clean Kirigami symbolic icons with fallback, temperature unit formatting
 import QtQuick
+import "../config" as IslandConfig
 import org.kde.kirigami as Kirigami
-import org.kde.plasma.components as PC3
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasmoid
 
 Item {
     id: root
+    required property var config
+    required property IslandMotion motion
+    readonly property IslandConfig.Translations strings: IslandConfig.Translations { id: translations }
 
-    readonly property bool   showWidget:     plasmoid.configuration.showWeatherWidget
-    readonly property string tempUnit:       plasmoid.configuration.weatherTempUnit
-    readonly property int    refreshMinutes: plasmoid.configuration.weatherRefreshInterval
-    readonly property string location:       plasmoid.configuration.weatherLocation
+    readonly property bool   showWidget:     root.config.showWeatherWidget
+    readonly property string tempUnit:       root.config.weatherTempUnit
+    readonly property int    refreshMinutes: root.config.weatherRefreshInterval
+    readonly property string location:       root.config.weatherLocation
     readonly property bool   isAutoLocation: location.trim() === ""
-    readonly property bool   isLight:        plasmoid.configuration.themeMode === "light"
-    readonly property bool   showTooltips:   plasmoid.configuration.showTooltips !== false
+    property bool isLight: root.config.themeMode === "light"
+    property color foreground: isLight ? "#18181b" : "white"
+    readonly property bool   showTooltips:   root.config.showTooltips !== false
     property real uiScale: 1.0
+
+    signal detailsRequested()
+    property string description: ""
+    property string humidity: ""
+    property string wind: ""
+    property string city: ""
+    property string feelsC: ""
+    property string feelsF: ""
+    property double updatedAt: 0
+    readonly property string feelsLike: tempUnit === "F" ? feelsF : feelsC
 
     onShowWidgetChanged: {
         if (showWidget) {
@@ -24,22 +38,28 @@ Item {
         } else {
             refreshTimer.stop()
             locationDebounce.stop()
-            requestTimeout.stop()
-            if (root._activeXhr) {
-                root._activeXhr.abort()
-                root._activeXhr = null
-            }
+            cancelRequest()
             root.loading = false
         }
     }
     onTempUnitChanged: {
         if (root._cachedTempC !== "" && root._cachedTempF !== "") {
             root.temp = (root.tempUnit === "F" ? root._cachedTempF : root._cachedTempC) + "°" + root.tempUnit
-        } else if (showWidget) {
-            fetchWeather()
         }
     }
     onLocationChanged: {
+        if (!initialized) return
+        cancelRequest()
+        root.temp = "--"
+        root.description = ""
+        root.humidity = ""
+        root.wind = ""
+        root.city = ""
+        root.feelsC = ""
+        root.feelsF = ""
+        root.updatedAt = 0
+        root.hasError = false
+        root.loading = showWidget
         root._cachedTempC = ""
         root._cachedTempF = ""
         if (showWidget) locationDebounce.restart()
@@ -56,7 +76,7 @@ Item {
     property string _cachedTempC: ""
     property string _cachedTempF: ""
     property string weatherCode:  "113"
-    property bool   loading:      true
+    property bool   loading:      false
     property bool   hasError:     false
     property var    _activeXhr:   null
 
@@ -73,12 +93,44 @@ Item {
         return "weather-clouds-symbolic"
     }
 
+    function cancelRequest() {
+        requestTimeout.stop()
+        const xhr = root._activeXhr
+        root._activeXhr = null
+        if (xhr) xhr.abort()
+    }
+
+    property bool initialized: false
+    Component.onCompleted: initialized = true
+    Component.onDestruction: cancelRequest()
+
+    function applyWeather(data) {
+        const cc   = data.current_condition[0]
+        if (![cc.temp_C, cc.temp_F, cc.weatherCode].every(value =>
+                (typeof value === "string" || typeof value === "number")
+                && String(value).trim() !== "" && Number.isFinite(Number(value)))) {
+            throw new Error("Invalid weather data")
+        }
+        root._cachedTempC = String(cc.temp_C)
+        root._cachedTempF = String(cc.temp_F)
+        const t    = root.tempUnit === "F" ? root._cachedTempF : root._cachedTempC
+        root.temp        = t + "°" + root.tempUnit
+        root.weatherCode = cc.weatherCode
+        root.description = cc.weatherDesc?.[0]?.value ?? ""
+        root.city = data.nearest_area?.[0]?.areaName?.[0]?.value ?? ""
+        root.humidity = String(cc.humidity ?? "")
+        root.wind = String(cc.windspeedKmph ?? "")
+        root.feelsC = String(cc.FeelsLikeC ?? "")
+        root.feelsF = String(cc.FeelsLikeF ?? "")
+        root.updatedAt = Date.now()
+        root.hasError    = false
+    }
+
+    property var createRequest: () => new XMLHttpRequest()
     function fetchWeather() {
         if (!root.showWidget) return
-        if (root._activeXhr) {
-            root._activeXhr.abort()
-            root._activeXhr = null
-        }
+        locationDebounce.stop()
+        cancelRequest()
 
         root.loading  = true
         root.hasError = false
@@ -87,7 +139,7 @@ Item {
         // encodeURIComponent sanitizes location for HTTP query; empty loc uses wttr.in IP geolocation
         const url  = `https://wttr.in/${encodeURIComponent(loc)}?format=j1&${unit}`
 
-        const xhr = new XMLHttpRequest()
+        const xhr = root.createRequest()
         root._activeXhr = xhr
         requestTimeout.restart()
 
@@ -104,14 +156,7 @@ Item {
             root._activeXhr = null
             if (xhr.status === 200) {
                 try {
-                    const data = JSON.parse(xhr.responseText)
-                    const cc   = data.current_condition[0]
-                    root._cachedTempC = String(cc.temp_C)
-                    root._cachedTempF = String(cc.temp_F)
-                    const t    = root.tempUnit === "F" ? root._cachedTempF : root._cachedTempC
-                    root.temp        = t + "°" + root.tempUnit
-                    root.weatherCode = cc.weatherCode
-                    root.hasError    = false
+                    root.applyWeather(JSON.parse(xhr.responseText))
                 } catch(e) {
                     root.hasError = true
                 }
@@ -155,6 +200,14 @@ Item {
         onTriggered:      root.fetchWeather()
     }
 
+    IslandFeedback {
+        motion: root.motion
+        hovered: weatherMouseArea.containsMouse
+        pressed: weatherMouseArea.pressed
+        ink: root.foreground
+        height: Math.round(28 * root.uiScale)
+    }
+
     Row {
         id: row
         anchors.centerIn: parent
@@ -162,27 +215,28 @@ Item {
 
         Kirigami.Icon {
             source:           root.codeToIcon(root.weatherCode)
-            implicitWidth:    Math.round(15 * root.uiScale)
-            implicitHeight:   Math.round(15 * root.uiScale)
+            implicitWidth:    Math.round(16 * root.uiScale)
+            implicitHeight:   Math.round(16 * root.uiScale)
             anchors.verticalCenter: parent.verticalCenter
             isMask:           true
-            color:            root.isLight ? "#18181b" : "white"
-            visible:          !(root.loading && root.temp === "--")
+            color:            root.foreground
+            visible:          root.temp !== "--"
         }
 
-        PC3.Label {
-            text:             (root.loading && root.temp === "--") ? "⏳" : (root.hasError && root.temp === "--" ? i18n("N/A") : root.temp)
+        IslandLabel {
+            text:             (root.loading && root.temp === "--") ? "⏳" : (root.hasError && root.temp === "--" ? translations.i18n("N/A") : root.temp)
             font.pixelSize:   Math.round(12 * root.uiScale)
             font.weight:      Font.DemiBold
+            font.features:    { "tnum": 1 }
             anchors.verticalCenter: parent.verticalCenter
             color:            (root.hasError && root.temp === "--")
                               ? (root.isLight ? Qt.rgba(0, 0, 0, 0.45) : Qt.rgba(1, 1, 1, 0.4))
-                              : (root.isLight ? "#18181b" : "white")
+                              : root.foreground
         }
     }
 
     readonly property string locationLabel: root.isAutoLocation
-                                          ? i18n("Auto-detected via IP")
+                                          ? translations.i18n("Auto-detected via IP")
                                           : root.location.trim()
 
     MouseArea {
@@ -192,7 +246,7 @@ Item {
         cursorShape:  Qt.PointingHandCursor
         onClicked: {
             weatherTip.hideToolTip()
-            root.fetchWeather()
+            root.detailsRequested()
         }
 
         PlasmaCore.ToolTipArea {
@@ -202,16 +256,16 @@ Item {
             enabled:      root.showTooltips
             active:       root.showTooltips
             interactive:  false
-            location:     Plasmoid.location
+            location:     Plasmoid.location ?? PlasmaCore.Types.Floating
             textFormat:   Text.PlainText
             mainText:     root.loading
-                          ? i18n("Fetching weather...")
-                          : i18n("Weather: %1", root.temp)
+                          ? translations.i18n("Fetching weather...")
+                          : translations.i18n("Weather: %1", root.temp)
             subText:      root.loading
                           ? root.locationLabel
                           : (root.hasError
-                             ? i18n("%1 — Refresh failed, click to retry", root.locationLabel)
-                             : i18n("%1 — Click to refresh", root.locationLabel))
+                             ? translations.i18n("%1 — Refresh failed, click for details", root.locationLabel)
+                             : translations.i18n("%1 — Click for details", root.locationLabel))
         }
     }
 }

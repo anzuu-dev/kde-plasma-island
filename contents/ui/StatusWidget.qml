@@ -1,25 +1,30 @@
 // StatusWidget.qml — Plasma Island for KDE Plasma 6
-// Optimized: Single unified atomic bash telemetry (1 fork vs 6), coretemp/k10temp priority, non-scanning WiFi, tabular numbers
+// Optimized: Single unified atomic bash telemetry (one polling cycle), coretemp/k10temp priority, non-scanning WiFi, tabular numbers
+pragma ComponentBehavior: Bound
 import QtQuick
+import "../config" as IslandConfig
 import org.kde.kirigami as Kirigami
-import org.kde.plasma.components as PC3
 import org.kde.plasma.core as PlasmaCore
 import org.kde.plasma.plasma5support as P5Support
 import org.kde.plasma.plasmoid
 
 Item {
     id: root
+    required property var config
+    readonly property IslandConfig.Translations strings: IslandConfig.Translations { id: translations }
 
-    readonly property bool showWidget: plasmoid.configuration.showStatusWidget
-    readonly property bool showGroup1: plasmoid.configuration.statusShowNetwork || plasmoid.configuration.statusShowBluetooth
-    readonly property bool showGroup2: (plasmoid.configuration.statusShowBattery && batteryPercent >= 0)
-                                       || (plasmoid.configuration.statusShowVolume && volumePercent >= 0)
-    readonly property bool showGroup3: plasmoid.configuration.statusShowNetSpeed || plasmoid.configuration.statusShowCpu
-                                       || plasmoid.configuration.statusShowTemp || plasmoid.configuration.statusShowRam
+    readonly property bool showWidget: root.config.showStatusWidget
+    readonly property bool showGroup1: root.config.statusShowNetwork || root.config.statusShowBluetooth
+    readonly property bool showGroup2: (root.config.statusShowBattery && batteryPercent >= 0)
+                                       || root.config.statusShowVolume
+    readonly property bool showGroup3: root.config.statusShowNetSpeed || root.config.statusShowCpu
+                                       || root.config.statusShowTemp || root.config.statusShowRam
     readonly property bool needsTelemetry: showWidget && (showGroup1 || showGroup3
-                                           || plasmoid.configuration.statusShowBattery
-                                           || plasmoid.configuration.statusShowVolume)
-    readonly property bool hasAnyModule: showWidget && (showGroup1 || showGroup2 || showGroup3 || plasmoid.configuration.statusShowActions)
+                                           || (root.config.statusShowBattery && !nativeBattery)
+                                           || (root.config.statusShowVolume && !audio))
+    readonly property bool hasAnyModule: showWidget && (showGroup1 || showGroup2 || showGroup3 || root.config.statusShowActions)
+    required property IslandMotion motion
+    readonly property int pollSeconds: Math.max(motion.powerSaving ? 10 : 1, parseInt(root.config.statusRefreshInterval) || 3)
     property real uiScale: 1.0
 
     visible:        hasAnyModule
@@ -30,23 +35,88 @@ Item {
     property string wifiSsid:        ""
     property bool   wifiConnected:   false
     property bool   bluetoothOn:     false
-    property int    batteryPercent:  -1
-    property bool   batteryCharging: false
-    property int    volumePercent:   -1
-    property bool   volumeMuted:     false
-    property string netSpeed:        "0 KB/s"
-    property int    cpuPercent:      0
-    property string cpuTemp:         "--"
-    property int    ramPercent:      0
+    property var nativeBattery: motion.batteryModel
+    property int polledBattery: -1
+    property string polledState: ""
+    readonly property int batteryPercent: nativeBattery?.percent ?? polledBattery
+    readonly property string batteryState: nativeBattery?.chargeLabel ?? polledState
+    onNativeBatteryChanged: {
+        polledBattery = -1
+        polledState = ""
+    }
+    signal batteryDetailsRequested(Item anchor)
+    readonly property bool batteryCharging: batteryState === "charging"
+    readonly property string batteryIcon: {
+        const level = Math.round(Math.max(0, Math.min(100, batteryPercent)) / 10) * 10
+        return "battery-" + String(level).padStart(3, "0") + (batteryCharging ? "-charging" : "") + "-symbolic"
+    }
+    readonly property string batteryLabel: {
+        switch (batteryState) {
+        case "charging": return translations.i18n("Charging")
+        case "discharging": return translations.i18n("Discharging")
+        case "full": return translations.i18n("Full")
+        case "not charging": return translations.i18n("Not charging")
+        default: return translations.i18n("Unknown")
+        }
+    }
+    Loader {
+        id: nativeAudio
+        active: root.showWidget && root.config.statusShowVolume
+        source: "VolumeMonitor.qml"
+    }
+    signal volumeDetailsRequested(Item anchor)
+    property var audio: nativeAudio.item
+    readonly property bool liveVolume: (audio?.percent ?? -1) >= 0
+    property int polledVolume: -1
+    property bool polledMute: false
+    readonly property int volumePercent: audio ? audio.percent : polledVolume
+    readonly property bool volumeMuted: audio ? audio.muted : polledMute
+    signal metricRequested(string metric, Item anchor)
+    property bool sensorDetails: false
+    readonly property SystemMonitor monitor: SystemMonitor {}
+    readonly property string netSpeed: monitor.latest?.rx != null ? formatSpeed(monitor.latest.rx) : "—"
+    readonly property int cpuPercent: monitor.latest?.cpu ?? -1
+    readonly property string cpuTemp: String(monitor.latest?.temp ?? "--")
+    readonly property int ramPercent: monitor.latest?.ram ?? -1
+    readonly property string metricFlags: [showWidget, config.statusShowCpu, config.statusShowRam,
+        config.statusShowTemp, config.statusShowNetSpeed].join(",")
+    onMetricFlagsChanged: monitor.reset()
+    onSensorDetailsChanged: if (!sensorDetails) monitor.sensors = []
 
-    readonly property bool isLight:      plasmoid.configuration.themeMode === "light"
-    readonly property bool showTooltips: plasmoid.configuration.showTooltips !== false
-    readonly property string accent: /^#[0-9a-fA-F]{6}$/.test(plasmoid.configuration.accentColor)
-                                     ? plasmoid.configuration.accentColor : "#8b5cf6"
+    function supportsMetric(key) {
+        if (!showWidget) return false
+        switch (key) {
+        case "cpu": return config.statusShowCpu
+        case "ram": return config.statusShowRam
+        case "temp": return config.statusShowTemp
+        case "network": return config.statusShowNetSpeed
+        default: return false
+        }
+    }
+    function metricTitle(key) {
+        switch (key) {
+        case "cpu": return translations.i18n("CPU usage")
+        case "ram": return translations.i18n("Memory usage")
+        case "temp": return translations.i18n("CPU temperature")
+        case "network": return translations.i18n("Network traffic")
+        default: return ""
+        }
+    }
+
+    property bool isLight: root.config.themeMode === "light"
+    property color foreground: isLight ? "#18181b" : "white"
+    readonly property bool showTooltips: root.config.showTooltips !== false
+
+    property color accent: config.accentColor
+    readonly property color badgeFill: Qt.rgba(accent.r, accent.g, accent.b, isLight ? 0.14 : 0.22)
+    readonly property color activeInk: Qt.tint(foreground, Qt.rgba(accent.r, accent.g, accent.b, 0.35))
+    readonly property color mutedInk: Qt.rgba(foreground.r, foreground.g, foreground.b, 0.68)
+    readonly property color batteryInk: batteryCharging ? (isLight ? "#047857" : "#6ee7b7")
+        : batteryPercent < 20 ? (isLight ? "#b91c1c" : "#fda4af") : foreground
 
     function tempColor(t) {
         const v = parseInt(t)
-        if (isNaN(v)) return root.isLight ? "#18181b" : "white"
+        if (isNaN(v)) return root.foreground
         if (v >= 85)  return root.isLight ? "#dc2626" : "#ef4444"
         if (v >= 70)  return root.isLight ? "#ea580c" : "#f97316"
         if (v >= 55)  return root.isLight ? "#ca8a04" : "#eab308"
@@ -55,7 +125,7 @@ Item {
     function usageColor(p, hi, mid) {
         if (p >= hi)  return root.isLight ? "#dc2626" : "#ef4444"
         if (p >= mid) return root.isLight ? "#ca8a04" : "#eab308"
-        return root.isLight ? "#18181b" : "white"
+        return root.foreground
     }
     function formatSpeed(bps) {
         if (bps >= 1048576) return (bps / 1048576).toFixed(1) + " MB/s"
@@ -64,153 +134,171 @@ Item {
         return "0 KB/s"
     }
 
-    // ── Single Unified Polling Engine (1 process fork per tick) ───
+    // ── Single Unified Polling Engine (shared polling timer) ───
     // Tracked Plasma 6 compatibility dependency (plasma5support executable engine)
     P5Support.DataSource {
         id: exec
         engine: "executable"
         connectedSources: []
 
-        property real   _prevIdle:  0
-        property real   _prevTotal: 0
-        property real   _prevRx:    0
-        property real   _prevTime:  0
-
         onNewData: function(source, data) {
-            const out = (data["stdout"] || "").trim()
-
-            if (source.includes("island_all")) {
-                const parts = out.split('|||')
-                if (parts.length >= 9) {
-                    // 0: CPU idle total
-                    const cpuParts = parts[0].trim().split(/\s+/)
-                    if (cpuParts.length >= 2) {
-                        const idle  = parseFloat(cpuParts[0]) || 0
-                        const total = parseFloat(cpuParts[1]) || 0
-                        const dI = idle  - exec._prevIdle
-                        const dT = total - exec._prevTotal
-                        if (dT > 0 && exec._prevTotal > 0) {
-                            root.cpuPercent = Math.min(100, Math.max(0, Math.round((1 - dI/dT) * 100)))
-                        }
-                        exec._prevIdle  = idle
-                        exec._prevTotal = total
-                    }
-
-                    // 1: RAM %
-                    const ram = parseInt(parts[1])
-                    if (!isNaN(ram)) root.ramPercent = ram
-
-                    // 2: Temp °C
-                    const temp = parts[2].trim()
-                    root.cpuTemp = (temp !== "" && temp !== "0") ? temp : "--"
-
-                    // 3: Net RX
-                    const netParts = parts[3].trim().split(/\s+/)
-                    if (netParts.length >= 1 && netParts[0] !== "") {
-                        const rx  = parseFloat(netParts[0]) || 0
-                        const now = Date.now() / 1000
-                        const dt  = now - exec._prevTime
-                        if (exec._prevTime > 0 && dt > 0) {
-                            const dRx = (rx >= exec._prevRx) ? (rx - exec._prevRx) : 0
-                            root.netSpeed = root.formatSpeed(dRx / dt)
-                        }
-                        exec._prevRx   = rx
-                        exec._prevTime = now
-                    }
-
-                    // 4: Wi-Fi SSID
-                    if (plasmoid.configuration.statusShowNetwork) {
-                        const ssid = parts[4].trim()
-                        root.wifiSsid      = ssid
-                        root.wifiConnected = (ssid !== "")
-                    }
-
-                    // 5: Bluetooth
-                    if (plasmoid.configuration.statusShowBluetooth) {
-                        root.bluetoothOn = (parts[5].trim() === "1")
-                    }
-
-                    // 6: Volume
-                    if (plasmoid.configuration.statusShowVolume) {
-                        const vOut = parts[6]
-                        root.volumeMuted = vOut.includes("[MUTED]")
-                        const m = vOut.match(/Volume:\s*([\d.]+)/)
-                        if (m) root.volumePercent = Math.round(parseFloat(m[1]) * 100)
-                    }
-
-                    // 7 & 8: Battery
-                    if (plasmoid.configuration.statusShowBattery) {
-                        const pct = parseInt(parts[7])
-                        root.batteryPercent = isNaN(pct) ? -1 : pct
-                        root.batteryCharging = parts[8].trim().toLowerCase() === "charging"
-                    }
-                }
-            }
-
+            // A page change during a poll must not discard the other readings.
+            if (source.includes("# island_all") && root.needsTelemetry
+                    && (source === root.buildPollCmd(false) || source === root.buildPollCmd(true)))
+                root.applyTelemetry(data["stdout"] || "")
             disconnectSource(source)
         }
     }
 
-    function buildPollCmd() {
-        const c = plasmoid.configuration
-        // Coerce config booleans strictly to 0/1 integers before shell interpolation
-        const toFlag       = (v) => (v === true ? 1 : 0)
-        const needCpu      = toFlag(c.statusShowCpu)
-        const needRam      = toFlag(c.statusShowRam)
-        const needTemp     = toFlag(c.statusShowTemp)
-        const needNetSpeed = toFlag(c.statusShowNetSpeed)
-        const needProc     = (needCpu || needRam || needNetSpeed) ? 1 : 0
-        const needNet      = toFlag(c.statusShowNetwork)
-        const needBt       = toFlag(c.statusShowBluetooth)
-        const needVol      = toFlag(c.statusShowVolume)
-        const needBat      = toFlag(c.statusShowBattery)
+    function applyTelemetry(out) {
+        const parts = out.replace(/\n$/, '').split('|||')
+        if (showWidget && showGroup3) {
+            monitor.sample(parts.length >= 9 ? parts : [], Date.now(), pollSeconds, sensorDetails)
+        }
+        if (parts.length >= 9) {
+            // Keep the SSID last because it may contain separators.
+            if (root.config.statusShowNetwork) {
+                const ssid = parts.slice(8).join("|||")
+                root.wifiSsid      = ssid
+                root.wifiConnected = (ssid !== "")
+            }
 
-        return `bash -c '` +
-            `c=""; r=""; t=""; n=""; w=""; b=""; v=""; bc=""; bs=""; ` +
-            `if [ ${needProc} -eq 1 ]; then ` +
-            `  hw=$(awk -v nr=${needRam} -v nc=${needCpu} -v nn=${needNetSpeed} "` +
-            `FILENAME==\\"/proc/meminfo\\" && nr { if (/^MemAvailable:/) a=\\$2; else if (/^MemTotal:/) t=\\$2 } ` +
-            `FILENAME==\\"/proc/stat\\" && nc && /^cpu / { tot=0; for(i=2;i<=NF;i++) tot+=\\$i; ci=\\$5+\\$6; ct=tot } ` +
-            `FILENAME==\\"/proc/net/dev\\" && nn && /^ *(eth|en|wl|wlan|eno|ens|wlp)/ { rx+=\\$2 } ` +
-            `END { rp=(nr&&t>0)?sprintf(\\"%d\\",(1-a/t)*100):\\"\\"; cp=(nc&&ct>0)?(ci \\" \\" ct):\\"\\"; np=nn?sprintf(\\"%.0f\\",rx+0):\\"\\"; printf \\"%s@%s@%s\\",cp,rp,np }" /proc/meminfo /proc/stat /proc/net/dev); ` +
-            `  c=\${hw%%@*}; rest=\${hw#*@}; r=\${rest%%@*}; n=\${rest#*@}; ` +
-            `fi; ` +
-            `if [ ${needTemp} -eq 1 ]; then ` +
-            `  for d in /sys/class/hwmon/hwmon*; do read -r nm < "$d/name" 2>/dev/null || continue; if [ "$nm" = "coretemp" ] || [ "$nm" = "k10temp" ] || [ "$nm" = "zenpower" ]; then read -r t < "$d/temp1_input" 2>/dev/null; break; fi; done; ` +
-            `  if [ -z "$t" ]; then for f in /sys/class/thermal/thermal_zone0/temp /sys/class/hwmon/hwmon*/temp1_input; do read -r t < "$f" 2>/dev/null && [ -n "$t" ] && break; done; fi; ` +
-            `  t=$(( \${t:-0} / 1000 )); ` +
-            `fi; ` +
-            `[ ${needNet} -eq 1 ] && w=$(timeout 1.5 nmcli -t -f active,ssid dev wifi list --rescan no 2>/dev/null | awk -F: "/^yes:/{sub(/^yes:/,\\"\\"); print; exit}"); ` +
-            `if [ ${needBt} -eq 1 ]; then b=0; for rf in /sys/class/rfkill/rfkill*; do if [ "$(cat "$rf/type" 2>/dev/null)" = "bluetooth" ] && [ "$(cat "$rf/state" 2>/dev/null)" = "1" ]; then p=$(timeout 0.4 busctl get-property org.bluez /org/bluez/hci0 org.bluez.Adapter1 Powered 2>/dev/null); case "$p" in *false*) b=0 ;; *) b=1 ;; esac; break; fi; done; fi; ` +
-            `[ ${needVol} -eq 1 ] && v=$(timeout 1 wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null); ` +
-            `if [ ${needBat} -eq 1 ]; then for d in /sys/class/power_supply/BAT*; do [ -d "$d" ] || continue; read -r bc < "$d/capacity" 2>/dev/null; read -r bs < "$d/status" 2>/dev/null; break; done; fi; ` +
-            `printf "%s|||%s|||%s|||%s|||%s|||%s|||%s|||%s|||%s\\n" "$c" "$r" "$t" "$n" "$w" "$b" "$v" "$bc" "$bs"' 2>/dev/null  # island_all`
+            // 4: Bluetooth
+            if (root.config.statusShowBluetooth) {
+                root.bluetoothOn = (parts[4].trim() === "1")
+            }
+
+            // 5: Volume
+            if (root.config.statusShowVolume && !root.audio) {
+                const vOut = parts[5]
+                root.polledMute = vOut.includes("[MUTED]")
+                const m = vOut.match(/Volume:\s*([\d.]+)/)
+                root.polledVolume = m ? Math.round(parseFloat(m[1]) * 100) : -1
+            }
+
+            // 6 & 7: Battery
+            if (root.config.statusShowBattery && !root.nativeBattery) {
+                const pct = parseInt(parts[6])
+                root.polledBattery = isNaN(pct) ? -1 : pct
+                root.polledState = parts[7].trim().toLowerCase()
+            }
+        }
     }
 
-    function toggleBluetooth() {
-        if (root.bluetoothOn) {
-            exec.connectSource(`(timeout 3 bluetoothctl power off; rfkill block bluetooth) >/dev/null 2>&1 &  # bt_${Date.now()}`)
-            root.bluetoothOn = false
-        } else {
-            exec.connectSource(`(rfkill unblock bluetooth; timeout 3 bluetoothctl power on) >/dev/null 2>&1 &  # bt_${Date.now()}`)
-            root.bluetoothOn = true
+    function buildPollCmd(detailed = root.sensorDetails) {
+        const c = root.config
+        const flags = [c.statusShowCpu, c.statusShowRam, c.statusShowTemp, c.statusShowNetSpeed,
+                       c.statusShowNetwork, c.statusShowBluetooth, c.statusShowVolume && !root.audio,
+                       c.statusShowBattery && !root.nativeBattery, detailed].map(flag => flag === true ? 1 : 0)
+        const script = decodeURIComponent(Qt.resolvedUrl("../scripts/status.sh").toString().replace(/^file:\/\//, ""))
+        const path = script.replace(/'/g, "'\\''")
+        return `bash '${path}' ${flags.join(" ")} 2>/dev/null # island_all`
+    }
+
+    readonly property bool canSetVolume: volumePercent >= 0 && (!audio || audio.writable)
+    function setVolume(percent) {
+        if (!canSetVolume || !Number.isFinite(percent)) return
+        const level = Math.max(0, Math.min(100, Math.round(percent)))
+        if (audio) audio.setPercent(level)
+        else {
+            exec.connectSource(`wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ ${level}% 2>/dev/null # slider_${Date.now()}`)
+            polledVolume = level
         }
+    }
+    function toggleMute() {
+        if (volumePercent < 0) return
+        if (audio) audio.toggleMute()
+        else {
+            exec.connectSource(`wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle 2>/dev/null # mute_${Date.now()}`)
+            polledMute = !polledMute
+        }
+    }
+    function adjustVolume(delta) {
+        if (!canSetVolume || !delta) return
+        if (audio) {
+            if (delta > 0 && volumeMuted) audio.toggleMute()
+            setVolume(volumePercent + (delta > 0 ? 5 : -5))
+            return
+        }
+        if (delta > 0) {
+            exec.connectSource(`(wpctl set-mute @DEFAULT_AUDIO_SINK@ 0; wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+) >/dev/null 2>&1 &  # vol_${Date.now()}`)
+            root.polledVolume = Math.min(100, root.volumePercent + 5)
+            root.polledMute = false
+        } else if (delta < 0) {
+            exec.connectSource(`wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%- >/dev/null 2>&1 &  # vol_${Date.now()}`)
+            root.polledVolume = Math.max(0, root.volumePercent - 5)
+        }
+    }
+
+    signal connectivityRequested(string page, Item anchor)
+    property string connectionPage: ""
+    readonly property ConnectionSession wifiSession: ConnectionSession {
+        source: "WifiBackend.qml"
+        active: root.connectionPage === "wifi"
+        onConfirmed: {
+            const current = rows.find(item => item.online)
+            root.wifiConnected = !!current
+            root.wifiSsid = current?.title ?? ""
+        }
+    }
+    readonly property ConnectionSession bluetoothSession: ConnectionSession {
+        source: "BluetoothBackend.qml"
+        active: root.connectionPage === "bluetooth"
+        onConfirmed: root.bluetoothOn = !!backend?.anyPowered
+    }
+    function openConnectionSettings(page) {
+        if (page === "wifi") exec.connectSource("kcmshell6 kcm_networkmanagement >/dev/null 2>&1 &")
+        if (page === "bluetooth") exec.connectSource("kcmshell6 kcm_bluetooth >/dev/null 2>&1 &")
     }
 
     Timer {
         id: pollTimer
-        interval:         Math.max(1, parseInt(plasmoid.configuration.statusRefreshInterval) || 3) * 1000
+        objectName: "statusPollTimer"
+        interval:         root.pollSeconds * 1000
         running:          root.needsTelemetry
         repeat:           true
         triggeredOnStart: true
         onTriggered:      exec.connectSource(root.buildPollCmd())
     }
 
+    component MetricButton: Item {
+        id: button
+        required property string metric
+        default property alias labels: readings.data
+        objectName: "metric_" + metric
+        implicitWidth: readings.implicitWidth
+        implicitHeight: Math.round(26 * root.uiScale)
+        anchors.verticalCenter: parent.verticalCenter
+        visible: root.supportsMetric(metric)
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Button
+        Accessible.name: root.metricTitle(metric)
+        Accessible.onPressAction: open()
+        function open() { root.metricRequested(metric, button) }
+        Keys.onReturnPressed: open()
+        Keys.onEnterPressed: open()
+        Keys.onSpacePressed: open()
+        HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
+        TapHandler { id: tap; onTapped: button.open() }
+        IslandFeedback {
+            motion: root.motion
+            hovered: hover.hovered || button.activeFocus
+            pressed: tap.pressed
+            ink: root.foreground
+            width: parent.width + Math.round(8 * root.uiScale)
+        }
+        Row {
+            id: readings
+            anchors.centerIn: parent
+            spacing: Math.round(3 * root.uiScale)
+        }
+    }
+
     // ── Layout ────────────────────────────────────────────────────
     Row {
         id: mainRow
         anchors.centerIn: parent
-        spacing: Math.round(8 * root.uiScale)
+        spacing: Math.round(10 * root.uiScale)
 
         // ─ Group 1: Connectivity (WiFi Capsule + Bluetooth Icon) ──
         Row {
@@ -221,17 +309,33 @@ Item {
             // Wi-Fi Capsule (Icon + SSID with safe internal padding)
             Rectangle {
                 id: wifiBadge
-                visible:  plasmoid.configuration.statusShowNetwork
+                objectName: "wifiBadge"
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Button
+                Accessible.name: translations.i18n("Wi-Fi")
+                Accessible.onPressAction: open()
+                function open() { root.connectivityRequested("wifi", wifiBadge) }
+                Keys.onReturnPressed: open()
+                Keys.onEnterPressed: open()
+                Keys.onSpacePressed: open()
+                visible:  root.config.statusShowNetwork
                 height:   Math.round(26 * root.uiScale)
-                width:    wifiInnerRow.implicitWidth + Math.round(24 * root.uiScale)
+                width:    wifiInnerRow.implicitWidth + Math.round(20 * root.uiScale)
                 radius:   height / 2
                 color:    root.wifiConnected
-                          ? (root.isLight ? "#18181b" : "#ffffff")
+                          ? root.badgeFill
                           : (root.isLight ? Qt.rgba(0, 0, 0, 0.07) : Qt.rgba(1, 1, 1, 0.08))
                 border.width: root.wifiConnected ? 0 : 1
                 border.color: root.isLight ? Qt.rgba(0, 0, 0, 0.16) : Qt.rgba(1, 1, 1, 0.16)
 
-                Behavior on color { ColorAnimation { duration: 250 } }
+                Behavior on color { ColorAnimation { duration: root.motion.expand; easing.type: root.motion.easing } }
+
+                IslandFeedback {
+                    motion: root.motion
+                    hovered: wifiArea.containsMouse || wifiBadge.activeFocus
+                    pressed: wifiArea.pressed
+                    ink: root.foreground
+                }
 
                 Row {
                     id: wifiInnerRow
@@ -242,22 +346,23 @@ Item {
                         source: root.wifiConnected
                                 ? "network-wireless-connected-100-symbolic"
                                 : "network-wireless-disconnected-symbolic"
-                        implicitWidth:  Math.round(14 * root.uiScale)
-                        implicitHeight: Math.round(14 * root.uiScale)
+                        implicitWidth:  Math.round(16 * root.uiScale)
+                        implicitHeight: Math.round(16 * root.uiScale)
                         anchors.verticalCenter: parent.verticalCenter
                         isMask: true
                         color: root.wifiConnected
-                               ? (root.isLight ? "#ffffff" : "#1e1f22")
-                               : (root.isLight ? Qt.rgba(0, 0, 0, 0.5) : Qt.rgba(1, 1, 1, 0.45))
+                               ? root.activeInk
+                               : (root.mutedInk)
                     }
 
-                    PC3.Label {
-                        text:           root.wifiConnected ? root.wifiSsid : i18n("No Wi-Fi")
+                    IslandLabel {
+                        textFormat:     Text.PlainText
+                        text:           root.wifiConnected ? root.wifiSsid : translations.i18n("No Wi-Fi")
                         font.pixelSize: Math.round(11 * root.uiScale)
                         font.weight:    Font.DemiBold
                         anchors.verticalCenter: parent.verticalCenter
                         color:          root.wifiConnected
-                                        ? (root.isLight ? "#ffffff" : "#1e1f22")
+                                        ? root.activeInk
                                         : (root.isLight ? Qt.rgba(0, 0, 0, 0.55) : Qt.rgba(1, 1, 1, 0.5))
                         elide:          Text.ElideRight
                         maximumLineCount: 1
@@ -272,7 +377,7 @@ Item {
                     cursorShape:  Qt.PointingHandCursor
                     onClicked: {
                         wifiTip.hideToolTip()
-                        exec.connectSource(`kcmshell6 kcm_networkmanagement >/dev/null 2>&1 &  # net_${Date.now()}`)
+                        wifiBadge.open()
                     }
 
                     PlasmaCore.ToolTipArea {
@@ -282,12 +387,12 @@ Item {
                         enabled:      root.showTooltips
                         active:       root.showTooltips
                         interactive:  false
-                        location:     Plasmoid.location
+                        location:     Plasmoid.location ?? PlasmaCore.Types.Floating
                         textFormat:   Text.PlainText
                         mainText:     root.wifiConnected
-                                      ? i18n("Wi-Fi: %1", root.wifiSsid)
-                                      : i18n("Wi-Fi Disconnected")
-                        subText:      i18n("Click for settings")
+                                      ? translations.i18n("Wi-Fi: %1", root.wifiSsid)
+                                      : translations.i18n("Wi-Fi Disconnected")
+                        subText:      translations.i18n("Click to view Wi-Fi networks")
                     }
                 }
             }
@@ -295,38 +400,45 @@ Item {
             // Bluetooth Badge (Icon ONLY)
             Rectangle {
                 id: btBadge
-                visible:  plasmoid.configuration.statusShowBluetooth
+                objectName: "btBadge"
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Button
+                Accessible.name: translations.i18n("Bluetooth")
+                Accessible.onPressAction: open()
+                function open() { root.connectivityRequested("bluetooth", btBadge) }
+                Keys.onReturnPressed: open()
+                Keys.onEnterPressed: open()
+                Keys.onSpacePressed: open()
+                visible:  root.config.statusShowBluetooth
                 height:   Math.round(26 * root.uiScale)
                 width:    height
                 radius:   height / 2
                 color:    root.bluetoothOn
-                          ? (root.isLight ? "#18181b" : "#ffffff")
+                          ? root.badgeFill
                           : (root.isLight ? Qt.rgba(0, 0, 0, 0.07) : Qt.rgba(1, 1, 1, 0.08))
                 border.width: root.bluetoothOn ? 0 : 1
                 border.color: root.isLight ? Qt.rgba(0, 0, 0, 0.16) : Qt.rgba(1, 1, 1, 0.16)
 
-                Behavior on color { ColorAnimation { duration: 250 } }
+                Behavior on color { ColorAnimation { duration: root.motion.expand; easing.type: root.motion.easing } }
 
                 Kirigami.Icon {
                     anchors.centerIn: parent
                     source: root.bluetoothOn
                             ? "preferences-system-bluetooth-activated-symbolic"
                             : "network-bluetooth-symbolic"
-                    implicitWidth:  Math.round(14 * root.uiScale)
-                    implicitHeight: Math.round(14 * root.uiScale)
+                    implicitWidth:  Math.round(16 * root.uiScale)
+                    implicitHeight: Math.round(16 * root.uiScale)
                     isMask: true
                     color: root.bluetoothOn
-                           ? (root.isLight ? "#ffffff" : "#1e1f22")
-                           : (root.isLight ? Qt.rgba(0, 0, 0, 0.5) : Qt.rgba(1, 1, 1, 0.45))
+                           ? root.activeInk
+                           : (root.mutedInk)
                 }
 
-                Rectangle {
-                    anchors.fill: parent
-                    radius:       parent.radius
-                    color:        root.isLight
-                                  ? Qt.rgba(0, 0, 0, btArea.containsMouse ? 0.12 : 0)
-                                  : Qt.rgba(1, 1, 1, btArea.containsMouse ? 0.15 : 0)
-                    Behavior on color { ColorAnimation { duration: 120 } }
+                IslandFeedback {
+                    motion: root.motion
+                    hovered: btArea.containsMouse || btBadge.activeFocus
+                    pressed: btArea.pressed
+                    ink: root.foreground
                 }
 
                 MouseArea {
@@ -336,7 +448,7 @@ Item {
                     cursorShape:  Qt.PointingHandCursor
                     onClicked: {
                         btTip.hideToolTip()
-                        root.toggleBluetooth()
+                        btBadge.open()
                     }
 
                     PlasmaCore.ToolTipArea {
@@ -346,10 +458,10 @@ Item {
                         enabled:      root.showTooltips
                         active:       root.showTooltips
                         interactive:  false
-                        location:     Plasmoid.location
+                        location:     Plasmoid.location ?? PlasmaCore.Types.Floating
                         textFormat:   Text.PlainText
-                        mainText:     root.bluetoothOn ? i18n("Bluetooth: On") : i18n("Bluetooth: Off")
-                        subText:      root.bluetoothOn ? i18n("Click to turn off") : i18n("Click to turn on")
+                        mainText:     root.bluetoothOn ? translations.i18n("Bluetooth: On") : translations.i18n("Bluetooth: Off")
+                        subText:      translations.i18n("Click to manage Bluetooth devices")
                     }
                 }
             }
@@ -357,7 +469,7 @@ Item {
 
         // ─ Divider 1 ─────────────────────────────────────────────
         Rectangle {
-            width: 1; height: Math.round(18 * root.uiScale)
+            width: 1; height: Math.round(16 * root.uiScale)
             anchors.verticalCenter: parent.verticalCenter
             color: root.isLight ? Qt.rgba(0, 0, 0, 0.14) : Qt.rgba(1, 1, 1, 0.12)
             visible: root.showGroup1 && root.showGroup2
@@ -371,10 +483,22 @@ Item {
 
             // Battery (auto-hides on PC/desktop)
             Item {
+                id: batteryButton
+                objectName: "batteryButton"
+                TapHandler { id: batteryTap; onTapped: root.batteryDetailsRequested(batteryButton) }
+                HoverHandler { id: batteryHover; cursorShape: Qt.PointingHandCursor }
                 width:  batRow.implicitWidth
                 height: Math.round(26 * root.uiScale)
                 anchors.verticalCenter: parent.verticalCenter
-                visible: plasmoid.configuration.statusShowBattery && root.batteryPercent >= 0
+                visible: root.config.statusShowBattery && root.batteryPercent >= 0
+
+                IslandFeedback {
+                    motion: root.motion
+                    hovered: batteryHover.hovered
+                    pressed: batteryTap.pressed
+                    ink: root.foreground
+                    width: parent.width + Math.round(8 * root.uiScale)
+                }
 
                 Row {
                     id: batRow
@@ -382,31 +506,21 @@ Item {
                     spacing: Math.round(4 * root.uiScale)
 
                     Kirigami.Icon {
-                        source: root.batteryCharging
-                                ? "battery-charging-symbolic"
-                                : (root.batteryPercent < 10 ? "battery-000-symbolic"
-                                   : (root.batteryPercent < 30 ? "battery-020-symbolic"
-                                      : (root.batteryPercent < 55 ? "battery-040-symbolic"
-                                         : (root.batteryPercent < 75 ? "battery-060-symbolic"
-                                            : (root.batteryPercent < 90 ? "battery-080-symbolic" : "battery-100-symbolic")))))
-                        implicitWidth:  Math.round(14 * root.uiScale)
-                        implicitHeight: Math.round(14 * root.uiScale)
+                        source: root.batteryIcon
+                        implicitWidth:  Math.round(16 * root.uiScale)
+                        implicitHeight: Math.round(16 * root.uiScale)
                         anchors.verticalCenter: parent.verticalCenter
                         isMask: true
-                        color: root.batteryPercent < 20
-                               ? (root.isLight ? "#dc2626" : "#ef4444")
-                               : (root.isLight ? "#18181b" : "white")
+                        color: root.batteryInk
                     }
 
-                    PC3.Label {
+                    IslandLabel {
                         text:           root.batteryPercent + "%"
                         font.pixelSize: Math.round(11 * root.uiScale)
                         font.weight:    Font.Medium
                         font.features:  { "tnum": 1 }
                         anchors.verticalCenter: parent.verticalCenter
-                        color:          root.batteryPercent < 20
-                                        ? (root.isLight ? "#dc2626" : "#ef4444")
-                                        : (root.isLight ? "#18181b" : "white")
+                        color: root.batteryInk
                     }
                 }
 
@@ -416,19 +530,36 @@ Item {
                     enabled:      root.showTooltips
                     active:       root.showTooltips
                     interactive:  false
-                    location:     Plasmoid.location
+                    location:     Plasmoid.location ?? PlasmaCore.Types.Floating
                     textFormat:   Text.PlainText
-                    mainText:     i18n("Battery: %1%", root.batteryPercent)
-                    subText:      root.batteryCharging ? i18n("Charging") : i18n("Discharging")
+                    mainText:     translations.i18n("Battery: %1%", root.batteryPercent)
+                    subText:      root.batteryLabel
                 }
             }
 
-            // Volume (Click to mute, scroll wheel to adjust)
+            // Primary click opens the popup. Middle click is the mute shortcut.
             Item {
+                id: volumeButton
+                objectName: "volumeButton"
+                activeFocusOnTab: true
+                Accessible.role: Accessible.Button
+                Accessible.name: translations.i18n("Audio output")
+                Accessible.onPressAction: root.volumeDetailsRequested(volumeButton)
+                Keys.onReturnPressed: root.volumeDetailsRequested(volumeButton)
+                Keys.onEnterPressed: root.volumeDetailsRequested(volumeButton)
+                Keys.onSpacePressed: root.volumeDetailsRequested(volumeButton)
                 width:  volRow.implicitWidth
                 height: Math.round(26 * root.uiScale)
                 anchors.verticalCenter: parent.verticalCenter
-                visible: plasmoid.configuration.statusShowVolume && root.volumePercent >= 0
+                visible: root.config.statusShowVolume
+
+                IslandFeedback {
+                    motion: root.motion
+                    hovered: volArea.containsMouse || volumeButton.activeFocus
+                    pressed: volArea.pressed
+                    ink: root.foreground
+                    width: parent.width + Math.round(8 * root.uiScale)
+                }
 
                 Row {
                     id: volRow
@@ -436,51 +567,45 @@ Item {
                     spacing: Math.round(4 * root.uiScale)
 
                     Kirigami.Icon {
-                        source: (root.volumeMuted || root.volumePercent === 0)
+                        source: (root.volumeMuted || root.volumePercent <= 0)
                                 ? "audio-volume-muted-symbolic"
                                 : (root.volumePercent < 35 ? "audio-volume-low-symbolic"
                                    : (root.volumePercent < 70 ? "audio-volume-medium-symbolic" : "audio-volume-high-symbolic"))
-                        implicitWidth:  Math.round(14 * root.uiScale)
-                        implicitHeight: Math.round(14 * root.uiScale)
+                        implicitWidth:  Math.round(16 * root.uiScale)
+                        implicitHeight: Math.round(16 * root.uiScale)
                         anchors.verticalCenter: parent.verticalCenter
                         isMask: true
                         color: root.volumeMuted
                                ? (root.isLight ? Qt.rgba(0, 0, 0, 0.45) : Qt.rgba(1, 1, 1, 0.45))
-                               : (root.isLight ? "#18181b" : "white")
+                               : root.foreground
                     }
 
-                    PC3.Label {
-                        text:           root.volumeMuted ? i18n("Muted") : (root.volumePercent + "%")
+                    IslandLabel {
+                        text:           root.volumePercent < 0 ? "—" : root.volumeMuted ? translations.i18n("Muted") : (root.volumePercent + "%")
                         font.pixelSize: Math.round(11 * root.uiScale)
                         font.weight:    Font.Medium
                         font.features:  { "tnum": 1 }
                         anchors.verticalCenter: parent.verticalCenter
                         color:          root.volumeMuted
                                         ? (root.isLight ? Qt.rgba(0, 0, 0, 0.45) : Qt.rgba(1, 1, 1, 0.45))
-                                        : (root.isLight ? "#18181b" : "white")
+                                        : root.foreground
                     }
                 }
 
                 MouseArea {
                     id: volArea
+                    acceptedButtons: Qt.LeftButton | Qt.MiddleButton
                     anchors.fill: parent
                     hoverEnabled: true
                     cursorShape:  Qt.PointingHandCursor
                     onWheel: function(wheel) {
                         wheel.accepted = true
-                        if (wheel.angleDelta.y > 0) {
-                            exec.connectSource(`(wpctl set-mute @DEFAULT_AUDIO_SINK@ 0; wpctl set-volume -l 1.0 @DEFAULT_AUDIO_SINK@ 5%+) >/dev/null 2>&1 &  # vol_${Date.now()}`)
-                            root.volumePercent = Math.min(100, root.volumePercent + 5)
-                            root.volumeMuted = false
-                        } else if (wheel.angleDelta.y < 0) {
-                            exec.connectSource(`wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%- >/dev/null 2>&1 &  # vol_${Date.now()}`)
-                            root.volumePercent = Math.max(0, root.volumePercent - 5)
-                        }
+                        root.adjustVolume(wheel.angleDelta.y)
                     }
-                    onClicked: {
+                    onClicked: mouse => {
                         volTip.hideToolTip()
-                        exec.connectSource(`wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle >/dev/null 2>&1 &  # mute_${Date.now()}`)
-                        root.volumeMuted = !root.volumeMuted
+                        if (mouse.button === Qt.MiddleButton) root.toggleMute()
+                        else root.volumeDetailsRequested(volumeButton)
                     }
 
                     PlasmaCore.ToolTipArea {
@@ -490,14 +615,12 @@ Item {
                         enabled:      root.showTooltips
                         active:       root.showTooltips
                         interactive:  false
-                        location:     Plasmoid.location
+                        location:     Plasmoid.location ?? PlasmaCore.Types.Floating
                         textFormat:   Text.PlainText
-                        mainText:     root.volumeMuted
-                                      ? i18n("Volume: Muted")
-                                      : i18n("Volume: %1%", root.volumePercent)
-                        subText:      root.volumeMuted
-                                      ? i18n("Click to unmute, scroll to adjust")
-                                      : i18n("Click to mute, scroll to adjust")
+                        mainText:     root.volumePercent < 0 ? translations.i18n("No audio output") : root.volumeMuted
+                                      ? translations.i18n("Volume: Muted")
+                                      : translations.i18n("Volume: %1%", root.volumePercent)
+                        subText:      translations.i18n("Click for audio settings, middle-click to mute or unmute, scroll to adjust")
                     }
                 }
             }
@@ -505,7 +628,7 @@ Item {
 
         // ─ Divider 2 ─────────────────────────────────────────────
         Rectangle {
-            width: 1; height: Math.round(18 * root.uiScale)
+            width: 1; height: Math.round(16 * root.uiScale)
             anchors.verticalCenter: parent.verticalCenter
             color: root.isLight ? Qt.rgba(0, 0, 0, 0.14) : Qt.rgba(1, 1, 1, 0.12)
             visible: (root.showGroup1 || root.showGroup2) && root.showGroup3
@@ -518,12 +641,10 @@ Item {
             visible: root.showGroup3
 
             // Net Speed (Download Throughput)
-            Row {
-                spacing: Math.round(3 * root.uiScale)
-                anchors.verticalCenter: parent.verticalCenter
-                visible: plasmoid.configuration.statusShowNetSpeed
+            MetricButton {
+                metric: "network"
 
-                PC3.Label {
+                IslandLabel {
                     text:           "↓"
                     font.pixelSize: Math.round(12 * root.uiScale)
                     font.weight:    Font.Bold
@@ -531,34 +652,32 @@ Item {
                     color:          root.isLight ? Qt.rgba(0, 0, 0, 0.6) : Qt.rgba(1, 1, 1, 0.6)
                 }
 
-                PC3.Label {
+                IslandLabel {
                     width:          Math.max(Math.round(54 * root.uiScale), implicitWidth)
                     text:           root.netSpeed
                     font.pixelSize: Math.round(11 * root.uiScale)
                     font.weight:    Font.Medium
                     font.features:  { "tnum": 1 }
                     anchors.verticalCenter: parent.verticalCenter
-                    color:          root.isLight ? "#18181b" : "white"
+                    color:          root.foreground
                 }
             }
 
             // CPU
-            Row {
-                spacing: Math.round(3 * root.uiScale)
-                anchors.verticalCenter: parent.verticalCenter
-                visible: plasmoid.configuration.statusShowCpu
+            MetricButton {
+                metric: "cpu"
 
-                PC3.Label {
-                    text: i18n("CPU")
+                IslandLabel {
+                    text: translations.i18n("CPU")
                     font.pixelSize: Math.round(10 * root.uiScale)
                     font.weight: Font.DemiBold
                     anchors.verticalCenter: parent.verticalCenter
-                    color: root.isLight ? Qt.rgba(0, 0, 0, 0.5) : Qt.rgba(1, 1, 1, 0.45)
+                    color: root.mutedInk
                 }
-                PC3.Label {
-                    width:               Math.max(Math.round(28 * root.uiScale), implicitWidth)
+                IslandLabel {
+                    width:               Math.max(Math.round(24 * root.uiScale), implicitWidth)
                     horizontalAlignment: Text.AlignRight
-                    text:                root.cpuPercent + "%"
+                    text:                root.cpuPercent < 0 ? "—" : root.cpuPercent + "%"
                     font.pixelSize:      Math.round(11 * root.uiScale)
                     font.weight:         Font.Bold
                     font.features:       { "tnum": 1 }
@@ -568,20 +687,18 @@ Item {
             }
 
             // Temp
-            Row {
-                spacing: Math.round(3 * root.uiScale)
-                anchors.verticalCenter: parent.verticalCenter
-                visible: plasmoid.configuration.statusShowTemp
+            MetricButton {
+                metric: "temp"
 
                 Kirigami.Icon {
                     source: (parseInt(root.cpuTemp) >= 70) ? "temperature-warm-symbolic" : "temperature-normal-symbolic"
-                    implicitWidth:  Math.round(13 * root.uiScale)
-                    implicitHeight: Math.round(13 * root.uiScale)
+                    implicitWidth:  Math.round(15 * root.uiScale)
+                    implicitHeight: Math.round(15 * root.uiScale)
                     anchors.verticalCenter: parent.verticalCenter
                     isMask: true
                     color: root.isLight ? Qt.rgba(0, 0, 0, 0.6) : Qt.rgba(1, 1, 1, 0.55)
                 }
-                PC3.Label {
+                IslandLabel {
                     width:               Math.max(Math.round(22 * root.uiScale), implicitWidth)
                     horizontalAlignment: Text.AlignRight
                     text:                root.cpuTemp !== "--" ? root.cpuTemp + "°" : "--"
@@ -594,22 +711,20 @@ Item {
             }
 
             // RAM
-            Row {
-                spacing: Math.round(3 * root.uiScale)
-                anchors.verticalCenter: parent.verticalCenter
-                visible: plasmoid.configuration.statusShowRam
+            MetricButton {
+                metric: "ram"
 
-                PC3.Label {
-                    text: i18n("RAM")
+                IslandLabel {
+                    text: translations.i18n("RAM")
                     font.pixelSize: Math.round(10 * root.uiScale)
                     font.weight: Font.DemiBold
                     anchors.verticalCenter: parent.verticalCenter
-                    color: root.isLight ? Qt.rgba(0, 0, 0, 0.5) : Qt.rgba(1, 1, 1, 0.45)
+                    color: root.mutedInk
                 }
-                PC3.Label {
-                    width:               Math.max(Math.round(28 * root.uiScale), implicitWidth)
+                IslandLabel {
+                    width:               Math.max(Math.round(24 * root.uiScale), implicitWidth)
                     horizontalAlignment: Text.AlignRight
-                    text:                root.ramPercent + "%"
+                    text:                root.ramPercent < 0 ? "—" : root.ramPercent + "%"
                     font.pixelSize:      Math.round(11 * root.uiScale)
                     font.weight:         Font.Bold
                     font.features:       { "tnum": 1 }
@@ -621,10 +736,10 @@ Item {
 
         // ─ Divider 3 ─────────────────────────────────────────────
         Rectangle {
-            width: 1; height: Math.round(18 * root.uiScale)
+            width: 1; height: Math.round(16 * root.uiScale)
             anchors.verticalCenter: parent.verticalCenter
             color: root.isLight ? Qt.rgba(0, 0, 0, 0.14) : Qt.rgba(1, 1, 1, 0.12)
-            visible: plasmoid.configuration.statusShowActions
+            visible: root.config.statusShowActions
                      && (root.showGroup1 || root.showGroup2 || root.showGroup3)
         }
 
@@ -634,30 +749,35 @@ Item {
             readonly property int actSize: Math.round(26 * root.uiScale)
             spacing: Math.round(5 * root.uiScale)
             anchors.verticalCenter: parent.verticalCenter
-            visible: plasmoid.configuration.statusShowActions
+            visible: root.config.statusShowActions
 
             Repeater {
                 model: [
-                    { icon: "configure-symbolic", tooltip: i18n("System Settings"), cmd: "systemsettings >/dev/null 2>&1 &" },
-                    { icon: "edit-find-symbolic", tooltip: i18n("KRunner Search"),  cmd: "krunner >/dev/null 2>&1 &"        }
+                    { icon: "configure-symbolic", tooltip: translations.i18n("System Settings"), cmd: "systemsettings >/dev/null 2>&1 &" },
+                    { icon: "edit-find-symbolic", tooltip: translations.i18n("KRunner Search"),  cmd: "krunner >/dev/null 2>&1 &"        }
                 ]
 
                 Rectangle {
+                    id: actionButton
+                    required property var modelData
                     width:  actionsRow.actSize; height: actionsRow.actSize; radius: actionsRow.actSize / 2
-                    color:  actionArea.containsMouse
-                            ? (root.isLight ? Qt.rgba(0, 0, 0, 0.14) : Qt.rgba(1, 1, 1, 0.18))
-                            : (root.isLight ? Qt.rgba(0, 0, 0, 0.07) : Qt.rgba(1, 1, 1, 0.08))
+                    color: root.isLight ? "#10000000" : "#14ffffff"
                     border.width: 1
                     border.color: root.isLight ? Qt.rgba(0, 0, 0, 0.12) : Qt.rgba(1, 1, 1, 0.1)
-                    Behavior on color { ColorAnimation { duration: 120 } }
+                    IslandFeedback {
+                        motion: root.motion
+                        hovered: actionArea.containsMouse
+                        pressed: actionArea.pressed
+                        ink: root.foreground
+                    }
 
                     Kirigami.Icon {
                         anchors.centerIn: parent
-                        source: modelData.icon
-                        implicitWidth:  Math.round(13 * root.uiScale)
-                        implicitHeight: Math.round(13 * root.uiScale)
+                        source: actionButton.modelData.icon
+                        implicitWidth:  Math.round(15 * root.uiScale)
+                        implicitHeight: Math.round(15 * root.uiScale)
                         isMask: true
-                        color: root.isLight ? "#18181b" : "white"
+                        color: root.foreground
                     }
 
                     MouseArea {
@@ -667,7 +787,7 @@ Item {
                         cursorShape:  Qt.PointingHandCursor
                         onClicked: {
                             actionTip.hideToolTip()
-                            exec.connectSource(`${modelData.cmd}  # act_${Date.now()}`)
+                            exec.connectSource(`${actionButton.modelData.cmd}  # act_${Date.now()}`)
                         }
 
                         PlasmaCore.ToolTipArea {
@@ -677,9 +797,9 @@ Item {
                             enabled:      root.showTooltips
                             active:       root.showTooltips
                             interactive:  false
-                            location:     Plasmoid.location
+                            location:     Plasmoid.location ?? PlasmaCore.Types.Floating
                             textFormat:   Text.PlainText
-                            mainText:     modelData.tooltip
+                            mainText:     actionButton.modelData.tooltip
                         }
                     }
                 }

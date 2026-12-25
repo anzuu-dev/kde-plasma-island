@@ -2,7 +2,9 @@
 // Fix: all cfg_ aliases match schema entry names exactly (camelCase)
 //      disabled sub-switches when parent is off
 //      refresh interval SpinBox shows correct unit label
+pragma ComponentBehavior: Bound
 import QtQuick
+import "../config" as IslandConfig
 import QtQuick.Controls as QC
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
@@ -10,6 +12,7 @@ import org.kde.kcmutils as KCM
 
 KCM.SimpleKCM {
     id: page
+    readonly property IslandConfig.Translations strings: IslandConfig.Translations { id: translations }
 
     // Widget order, 3-zone mode & assignment
     property alias  cfg_pillFullWidth: fullWidthSwitch.checked
@@ -21,6 +24,8 @@ KCM.SimpleKCM {
     function saveConfig() {
         liveSync.commitSaved()
     }
+
+    IslandMotion { id: previewMotion; config: liveSync.config }
 
     LiveConfigSync {
         id: liveSync
@@ -62,11 +67,11 @@ KCM.SimpleKCM {
     property alias cfg_statusRefreshInterval: refreshSpin.value
 
     readonly property var widgetCatalog: ({
-        "clock":     { label: i18n("Clock"),         shortLabel: i18n("Clock"),  icon: "clock" },
-        "weather":   { label: i18n("Weather"),       shortLabel: i18n("Weather"), icon: "weather-few-clouds-symbolic" },
-        "workspace": { label: i18n("Workspaces"),    shortLabel: i18n("Spaces"), icon: "view-grid-symbolic" },
-        "media":     { label: i18n("Media Player"),  shortLabel: i18n("Media"),  icon: "media-playback-start-symbolic" },
-        "status":    { label: i18n("System Status"), shortLabel: i18n("Status"), icon: "preferences-system-symbolic" }
+        "clock":     { label: translations.i18n("Clock"),         shortLabel: translations.i18n("Clock"),  icon: "clock" },
+        "weather":   { label: translations.i18n("Weather"),       shortLabel: translations.i18n("Weather"), icon: "weather-few-clouds-symbolic" },
+        "workspace": { label: translations.i18n("Workspaces"),    shortLabel: translations.i18n("Spaces"), icon: "view-grid-symbolic" },
+        "media":     { label: translations.i18n("Media Player"),  shortLabel: translations.i18n("Media"),  icon: "media-playback-start-symbolic" },
+        "status":    { label: translations.i18n("System Status"), shortLabel: translations.i18n("Status"), icon: "preferences-system-symbolic" }
     })
     readonly property var    defaultOrder: ["clock", "weather", "workspace", "media", "status"]
     readonly property string defaultZonesStr: "clock:left,weather:left,workspace:left,media:center,status:right"
@@ -180,7 +185,7 @@ KCM.SimpleKCM {
                 names.push(widgetCatalog[k].shortLabel)
             }
         }
-        return names.length > 0 ? names.join(" · ") : i18n("Empty")
+        return names.length > 0 ? names.join(" · ") : translations.i18n("Empty")
     }
 
     onCfg_widgetOrderChanged: loadOrderFromConfig()
@@ -192,16 +197,16 @@ KCM.SimpleKCM {
         // ── Widget Order & 3-Zone Placement ───────────────────────
         Kirigami.Separator {
             Kirigami.FormData.isSection: true
-            Kirigami.FormData.label: i18n("🔀  Widget Order & 3-Zone Layout")
+            Kirigami.FormData.label: translations.i18n("🔀  Widget Order & 3-Zone Layout")
         }
 
         QC.Switch {
             id: fullWidthSwitch
-            Kirigami.FormData.label: i18n("Full-width bar (3-zone layout)")
+            Kirigami.FormData.label: translations.i18n("Full-width bar (3-zone layout)")
         }
 
         ColumnLayout {
-            Kirigami.FormData.label: i18n("Layout")
+            Kirigami.FormData.label: translations.i18n("Layout")
             spacing: 8
 
             // Live 3-Zone Visual Indicator Bar
@@ -213,15 +218,16 @@ KCM.SimpleKCM {
 
                 Repeater {
                     model: [
-                        { id: "left",   title: i18n("Left Zone"),   accent: "#3b82f6" },
-                        { id: "center", title: i18n("Center Zone"), accent: "#8b5cf6" },
-                        { id: "right",  title: i18n("Right Zone"),  accent: "#10b981" }
+                        { id: "left",   title: translations.i18n("Left Zone"),   accent: "#3b82f6" },
+                        { id: "center", title: translations.i18n("Center Zone"), accent: "#8b5cf6" },
+                        { id: "right",  title: translations.i18n("Right Zone"),  accent: "#10b981" }
                     ]
 
                     Rectangle {
+                        id: zoneCard
                         required property var modelData
                         readonly property string summary: page.zoneSummary(modelData.id)
-                        readonly property bool   isEmpty: summary === i18n("Empty")
+                        readonly property bool   isEmpty: summary === translations.i18n("Empty")
 
                         Layout.fillWidth: true
                         Layout.preferredHeight: 38
@@ -235,8 +241,8 @@ KCM.SimpleKCM {
                             anchors { top: parent.top; left: parent.left; right: parent.right }
                             height: 3
                             radius: 1.5
-                            color: modelData.accent
-                            opacity: isEmpty ? 0.3 : 0.9
+                            color: zoneCard.modelData.accent
+                            opacity: zoneCard.isEmpty ? 0.3 : 0.9
                         }
 
                         Column {
@@ -248,7 +254,7 @@ KCM.SimpleKCM {
                             QC.Label {
                                 width: parent.width
                                 horizontalAlignment: Text.AlignHCenter
-                                text: modelData.title
+                                text: zoneCard.modelData.title
                                 font.pixelSize: 9
                                 font.bold: true
                                 opacity: 0.7
@@ -256,10 +262,10 @@ KCM.SimpleKCM {
                             QC.Label {
                                 width: parent.width
                                 horizontalAlignment: Text.AlignHCenter
-                                text: summary
+                                text: zoneCard.summary
                                 font.pixelSize: 10
                                 elide: Text.ElideRight
-                                opacity: isEmpty ? 0.45 : 0.95
+                                opacity: zoneCard.isEmpty ? 0.45 : 0.95
                             }
                         }
                     }
@@ -268,7 +274,7 @@ KCM.SimpleKCM {
 
             QC.Label {
                 visible: !fullWidthSwitch.checked
-                text: i18n("Compact pill mode: uses Left → Right order below (turn on Full-width bar above to split into 3 zones).")
+                text: translations.i18n("Compact pill mode: uses Left → Right order below (turn on Full-width bar above to split into 3 zones).")
                 font.pixelSize: 10
                 opacity: 0.65
                 Layout.preferredWidth: 356
@@ -305,7 +311,7 @@ KCM.SimpleKCM {
                             readonly property var    itemMeta: page.widgetCatalog[itemKey] || ({ label: itemKey, icon: "configure" })
                             readonly property bool   isDragSlot: orderListBox.dragIdx === index
                             readonly property bool   rowHovered: dragArea.containsMouse || upBtn.hovered || downBtn.hovered
-                            readonly property bool   moduleEnabled: itemKey === "weather" ? (typeof plasmoid !== "undefined" && plasmoid.configuration ? plasmoid.configuration.showWeatherWidget : true)
+                            readonly property bool   moduleEnabled: itemKey === "weather" ? (liveSync.config?.showWeatherWidget ?? true)
                                                                   : (itemKey === "workspace" ? workspaceSwitch.checked
                                                                   : (itemKey === "media" ? mediaSwitch.checked
                                                                   : (itemKey === "status" ? statusSwitch.checked : true)))
@@ -324,7 +330,7 @@ KCM.SimpleKCM {
                                           : Qt.rgba(128/255, 128/255, 128/255, 0.24)
                             opacity: moduleEnabled ? 1.0 : 0.55
 
-                            Behavior on color { ColorAnimation { duration: 100 } }
+                            Behavior on color { ColorAnimation { duration: previewMotion.quick; easing.type: previewMotion.easing } }
 
                             RowLayout {
                                 id: slotRow
@@ -369,12 +375,13 @@ KCM.SimpleKCM {
 
                                     Repeater {
                                         model: [
-                                            { id: "left",   code: "L", tip: i18n("Place in Left Zone"),   col: "#3b82f6" },
-                                            { id: "center", code: "C", tip: i18n("Place in Center Zone"), col: "#8b5cf6" },
-                                            { id: "right",  code: "R", tip: i18n("Place in Right Zone"),  col: "#10b981" }
+                                            { id: "left",   code: "L", tip: translations.i18n("Place in Left Zone"),   col: "#3b82f6" },
+                                            { id: "center", code: "C", tip: translations.i18n("Place in Center Zone"), col: "#8b5cf6" },
+                                            { id: "right",  code: "R", tip: translations.i18n("Place in Right Zone"),  col: "#10b981" }
                                         ]
 
                                         Rectangle {
+                                            id: zoneButton
                                             required property var modelData
                                             readonly property bool active: slotCard.itemZone === modelData.id
 
@@ -387,11 +394,11 @@ KCM.SimpleKCM {
 
                                             QC.Label {
                                                 anchors.centerIn: parent
-                                                text: modelData.code
+                                                text: zoneButton.modelData.code
                                                 font.pixelSize: 10
                                                 font.bold: true
-                                                color: active ? "#ffffff" : Kirigami.Theme.textColor
-                                                opacity: active ? 1.0 : 0.72
+                                                color: zoneButton.active ? "#ffffff" : Kirigami.Theme.textColor
+                                                opacity: zoneButton.active ? 1.0 : 0.72
                                             }
 
                                             MouseArea {
@@ -399,7 +406,7 @@ KCM.SimpleKCM {
                                                 anchors.fill: parent
                                                 hoverEnabled: true
                                                 cursorShape: Qt.PointingHandCursor
-                                                onClicked: page.setWidgetZone(slotCard.itemKey, modelData.id)
+                                                onClicked: page.setWidgetZone(slotCard.itemKey, zoneButton.modelData.id)
                                             }
 
                                             QC.ToolTip.visible: zMouse.containsMouse
@@ -545,14 +552,14 @@ KCM.SimpleKCM {
                 spacing: 8
 
                 QC.Label {
-                    text: i18n("Drag / ↑↓ to reorder • L / C / R sets zone")
+                    text: translations.i18n("Drag / ↑↓ to reorder • L / C / R sets zone")
                     font.pixelSize: 11
                     opacity: 0.65
                     Layout.fillWidth: true
                 }
 
                 QC.Button {
-                    text: i18n("Reset")
+                    text: translations.i18n("Reset")
                     flat: true
                     enabled: page.cfg_widgetOrder !== page.defaultOrder.join(",")
                              || page.cfg_widgetZones !== page.defaultZonesStr
@@ -564,56 +571,56 @@ KCM.SimpleKCM {
         // ── Workspace ─────────────────────────────────────────────
         Kirigami.Separator {
             Kirigami.FormData.isSection: true
-            Kirigami.FormData.label: i18n("🖥  Workspace Switcher")
+            Kirigami.FormData.label: translations.i18n("🖥  Workspace Switcher")
         }
 
         QC.Switch {
             id: workspaceSwitch
-            Kirigami.FormData.label: i18n("Show workspace switcher")
+            Kirigami.FormData.label: translations.i18n("Show workspace switcher")
         }
 
         QC.Switch {
             id: hideEmptySwitch
-            Kirigami.FormData.label: i18n("Hide empty workspaces")
+            Kirigami.FormData.label: translations.i18n("Hide empty workspaces")
             enabled: workspaceSwitch.checked
         }
 
         // ── Media ─────────────────────────────────────────────────
         Kirigami.Separator {
             Kirigami.FormData.isSection: true
-            Kirigami.FormData.label: i18n("🎵  Media Player")
+            Kirigami.FormData.label: translations.i18n("🎵  Media Player")
         }
 
         QC.Switch {
             id: mediaSwitch
-            Kirigami.FormData.label: i18n("Show media player widget")
+            Kirigami.FormData.label: translations.i18n("Show media player widget")
         }
 
         QC.Switch {
             id: autoHideSwitch
-            Kirigami.FormData.label: i18n("Auto-hide when no media playing")
+            Kirigami.FormData.label: translations.i18n("Auto-hide when no media playing")
             enabled: mediaSwitch.checked
         }
 
         // ── Status ────────────────────────────────────────────────
         Kirigami.Separator {
             Kirigami.FormData.isSection: true
-            Kirigami.FormData.label: i18n("📊  System Status")
+            Kirigami.FormData.label: translations.i18n("📊  System Status")
         }
 
         QC.Switch {
             id: statusSwitch
-            Kirigami.FormData.label: i18n("Show system status widget")
+            Kirigami.FormData.label: translations.i18n("Show system status widget")
         }
 
         QC.SpinBox {
             id: refreshSpin
             from: 1; to: 30; stepSize: 1
             editable: true
-            Kirigami.FormData.label: i18n("Refresh interval")
+            Kirigami.FormData.label: translations.i18n("Refresh interval")
             enabled: statusSwitch.checked
             validator: RegularExpressionValidator { regularExpression: /^\s*\d+\s*.*$/ }
-            textFromValue: function(value) { return i18n("%1 sec", value) }
+            textFromValue: function(value) { return translations.i18n("%1 sec", value) }
             valueFromText: function(text) {
                 const m = String(text).match(/\d+/)
                 const parsed = m ? parseInt(m[0], 10) : value
@@ -623,75 +630,75 @@ KCM.SimpleKCM {
 
         // Connectivity group
         Kirigami.Separator {
-            Kirigami.FormData.label: i18n("Connectivity")
+            Kirigami.FormData.label: translations.i18n("Connectivity")
         }
 
         QC.Switch {
             id: netSwitch
-            Kirigami.FormData.label: i18n("Wi-Fi (SSID badge)")
+            Kirigami.FormData.label: translations.i18n("Wi-Fi (SSID badge)")
             enabled: statusSwitch.checked
         }
 
         QC.Switch {
             id: btSwitch
-            Kirigami.FormData.label: i18n("Bluetooth badge")
+            Kirigami.FormData.label: translations.i18n("Bluetooth badge")
             enabled: statusSwitch.checked
         }
 
         // System group
         Kirigami.Separator {
-            Kirigami.FormData.label: i18n("System")
+            Kirigami.FormData.label: translations.i18n("System")
         }
 
         QC.Switch {
             id: batSwitch
-            Kirigami.FormData.label: i18n("Battery % (hidden on desktop)")
+            Kirigami.FormData.label: translations.i18n("Battery % (hidden on desktop)")
             enabled: statusSwitch.checked
         }
 
         QC.Switch {
             id: volSwitch
-            Kirigami.FormData.label: i18n("Volume %")
+            Kirigami.FormData.label: translations.i18n("Volume %")
             enabled: statusSwitch.checked
         }
 
         // Hardware group
         Kirigami.Separator {
-            Kirigami.FormData.label: i18n("Hardware Monitor")
+            Kirigami.FormData.label: translations.i18n("Hardware Monitor")
         }
 
         QC.Switch {
             id: netSpeedSwitch
-            Kirigami.FormData.label: i18n("Network speed")
+            Kirigami.FormData.label: translations.i18n("Network speed")
             enabled: statusSwitch.checked
         }
 
         QC.Switch {
             id: cpuSwitch
-            Kirigami.FormData.label: i18n("CPU usage %")
+            Kirigami.FormData.label: translations.i18n("CPU usage %")
             enabled: statusSwitch.checked
         }
 
         QC.Switch {
             id: tempSwitch
-            Kirigami.FormData.label: i18n("CPU temperature °C")
+            Kirigami.FormData.label: translations.i18n("CPU temperature °C")
             enabled: statusSwitch.checked
         }
 
         QC.Switch {
             id: ramSwitch
-            Kirigami.FormData.label: i18n("RAM usage %")
+            Kirigami.FormData.label: translations.i18n("RAM usage %")
             enabled: statusSwitch.checked
         }
 
         // Actions group
         Kirigami.Separator {
-            Kirigami.FormData.label: i18n("Quick Actions")
+            Kirigami.FormData.label: translations.i18n("Quick Actions")
         }
 
         QC.Switch {
             id: actionsSwitch
-            Kirigami.FormData.label: i18n("Show Settings & KRunner buttons")
+            Kirigami.FormData.label: translations.i18n("Show Settings & KRunner buttons")
             enabled: statusSwitch.checked
         }
     }

@@ -8,16 +8,13 @@ QtObject {
 
     required property var targetPage
     required property var keys
+    property var deferredKeys: []
 
     property bool unsavedChanges: false
     property var  _savedSnapshot: ({})
     property bool _ready:         false
 
-    function _configObj() {
-        if (typeof Plasmoid !== "undefined" && Plasmoid && Plasmoid.configuration) return Plasmoid.configuration
-        if (typeof plasmoid !== "undefined" && plasmoid && plasmoid.configuration) return plasmoid.configuration
-        return null
-    }
+    property var config: Plasmoid.configuration
 
     function _valuesEqual(a, b) {
         if (typeof a === "number" && typeof b === "number") {
@@ -40,9 +37,9 @@ QtObject {
 
     function syncKey(k) {
         if (!_ready) return
-        const cfg = _configObj()
+        const cfg = sync.config
         const propName = "cfg_" + k
-        if (cfg && (propName in targetPage)) {
+        if (!deferredKeys.includes(k) && cfg && (propName in targetPage)) {
             const val = targetPage[propName]
             if (!_valuesEqual(cfg[k], val)) {
                 cfg[k] = val
@@ -57,12 +54,16 @@ QtObject {
             const k = keys[i]
             next[k] = targetPage["cfg_" + k]
         }
+        for (const key of deferredKeys) {
+            if (config && keys.includes(key) && !_valuesEqual(config[key], next[key]))
+                config[key] = next[key]
+        }
         _savedSnapshot = next
         unsavedChanges = false
     }
 
     function init() {
-        const cfg = _configObj()
+        const cfg = sync.config
         const snap = {}
         for (let i = 0; i < keys.length; i++) {
             const k = keys[i]
@@ -82,11 +83,11 @@ QtObject {
 
     Component.onDestruction: {
         if (!unsavedChanges) return
-        const cfg = _configObj()
+        const cfg = sync.config
         if (!cfg) return
         for (let i = 0; i < keys.length; i++) {
             const k = keys[i]
-            if (k in _savedSnapshot) {
+            if (!deferredKeys.includes(k) && k in _savedSnapshot) {
                 cfg[k] = _savedSnapshot[k]
             }
         }

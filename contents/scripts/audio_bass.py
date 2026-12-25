@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Real-time 7-band PipeWire FFT bass analyzer for Plasma Island.
+"""Real-time 29-band PipeWire FFT bass analyzer for Plasma Island.
 
 Captures 8 kHz mono PCM from @DEFAULT_MONITOR@ via `parec`, computes a
 512-point Hann-windowed FFT every 32 ms (~31 FPS), emphasizes sub-bass and
@@ -45,15 +45,12 @@ while _m <= FFT_SIZE:
     STAGES.append((_m, _half, _tw))
     _m *= 2
 
-# 7 frequency bands (bin ranges at 15.625 Hz/bin) from heavy Bass (left) to Highs (right)
+# One range per bar, with single-bin bass resolution and wider treble bands.
+BAND_EDGES = (2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 16, 19, 22, 26,
+              30, 35, 41, 48, 56, 65, 76, 88, 102, 118, 137, 159, 184, 213, 247)
 BAND_DEFS = [
-    (2, 5, 1.45),     # 0: Sub-bass  (31-78 Hz)
-    (5, 8, 1.32),     # 1: Kick      (78-125 Hz)
-    (8, 13, 1.20),    # 2: Bassline  (125-203 Hz)
-    (13, 22, 1.15),   # 3: Low-mid   (203-344 Hz)
-    (22, 42, 1.12),   # 4: Mid       (344-656 Hz)
-    (42, 85, 1.10),   # 5: Upper-mid (656-1328 Hz)
-    (85, 185, 1.08),  # 6: Highs     (1328-2890 Hz)
+    (lo, hi, 1.45 if lo < 5 else 1.32 if lo < 8 else 1.1)
+    for lo, hi in zip(BAND_EDGES, BAND_EDGES[1:])
 ]
 
 
@@ -162,7 +159,7 @@ def audio_loop(state: BassState):
 
                 raw_bands = []
                 frame_max = 0.0
-                for idx_b, (lo, hi, weight) in enumerate(BAND_DEFS):
+                for lo, hi, weight in BAND_DEFS:
                     # Combine band RMS and peak bin energy so narrow mid/vocal notes stay lively
                     sq = 0.0
                     pk = 0.0
@@ -172,7 +169,7 @@ def audio_loop(state: BassState):
                         if m_val > pk:
                             pk = m_val
                     rms_band = math.sqrt(sq / max(1, hi - lo))
-                    val = (rms_band * 0.55 + pk * 0.45) * weight if idx_b >= 2 else math.sqrt(sq / math.sqrt(hi - lo)) * weight
+                    val = (rms_band * 0.55 + pk * 0.45) * weight if lo >= 8 else math.sqrt(sq / math.sqrt(hi - lo)) * weight
                     raw_bands.append(val)
                     if val > frame_max:
                         frame_max = val
@@ -181,11 +178,11 @@ def audio_loop(state: BassState):
                 ref_peak = max(ref_peak * 0.993, frame_max, 0.14)
 
                 for i, val in enumerate(raw_bands):
-                    min_floor = 0.11 if i <= 1 else 0.045
+                    min_floor = 0.11 if BAND_EDGES[i] < 8 else 0.045
                     band_peaks[i] = max(band_peaks[i] * 0.991, val, min_floor)
-                    if i == 0:
+                    if BAND_EDGES[i] < 5:
                         denom = 0.62 * ref_peak + 0.38 * band_peaks[i]
-                    elif i == 1:
+                    elif BAND_EDGES[i] < 8:
                         denom = 0.40 * ref_peak + 0.60 * band_peaks[i]
                     else:
                         denom = 0.22 * ref_peak + 0.78 * band_peaks[i]
@@ -195,7 +192,7 @@ def audio_loop(state: BassState):
                     prev_ratios[i] = ratio
 
                     # Balanced bass punch and crisp mid sensitivity without saturating ceiling
-                    if i <= 1:
+                    if BAND_EDGES[i] < 8:
                         shaped = min(1.0, (ratio ** 1.32) + flux * 0.72)
                     else:
                         shaped = min(1.0, (ratio ** 1.00) + flux * 0.65)
@@ -222,7 +219,7 @@ def audio_loop(state: BassState):
         time.sleep(0.4)
 
 
-def make_handler(state: BassState, server_ref: list):
+def make_handler(state: BassState):
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
 
@@ -247,12 +244,6 @@ def make_handler(state: BassState, server_ref: list):
                 self.send_header("Connection", "close")
                 self.end_headers()
                 state.stop_event.set()
-                if state.parec_proc:
-                    try:
-                        state.parec_proc.terminate()
-                    except Exception:
-                        pass
-                threading.Thread(target=server_ref[0].shutdown, daemon=True).start()
                 return
 
             payload = state.snapshot().encode("utf-8")
@@ -272,10 +263,8 @@ def run_worker(ppid: int):
         return
 
     state = BassState()
-    server_ref = []
-    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(state, server_ref))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(state))
     server.daemon_threads = True
-    server_ref.append(server)
 
     port = server.server_address[1]
     print(f"PORT:{port}", flush=True)
@@ -284,28 +273,20 @@ def run_worker(ppid: int):
     except Exception:
         pass
 
-    def watchdog():
-        while not state.stop_event.is_set():
-            time.sleep(0.5)
-            idle = (time.monotonic() - state.last_poll) > IDLE_TIMEOUT_SEC
-            if idle or not pid_alive(ppid):
-                state.stop_event.set()
-                if state.parec_proc:
-                    try:
-                        state.parec_proc.terminate()
-                    except Exception:
-                        pass
-                try:
-                    server.shutdown()
-                except Exception:
-                    pass
-                break
+    def capture():
+        try:
+            audio_loop(state)
+        finally:
+            # A failed monitor must not leave a server returning frozen bands.
+            state.stop_event.set()
 
-    threading.Thread(target=watchdog, daemon=True).start()
-    threading.Thread(target=audio_loop, args=(state,), daemon=True).start()
-
+    server.timeout = 0.25
+    threading.Thread(target=capture, daemon=True).start()
     try:
-        server.serve_forever()
+        while not state.stop_event.is_set():
+            server.handle_request()
+            if time.monotonic() - state.last_poll > IDLE_TIMEOUT_SEC or not pid_alive(ppid):
+                break
     finally:
         state.stop_event.set()
         if state.parec_proc:
