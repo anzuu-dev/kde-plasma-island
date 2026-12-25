@@ -20,16 +20,20 @@
 
 ![Plasma Island 1.4.0 Preview](assets/preview.png)
 
-<p align="center">
-  <img src="assets/calendar-light.png" width="260" alt="Calendar (Light)">
-  <img src="assets/media-light.png" width="260" alt="Media (Light)">
-</p>
+<table align="center">
+  <tr>
+    <td align="center" valign="middle"><img src="assets/calendar-light.png" width="250" alt="Calendar (Light)"></td>
+    <td align="center" valign="middle"><img src="assets/media-light.png" width="250" alt="Media (Light)"></td>
+  </tr>
+</table>
 
-<p align="center">
-  <img src="assets/media.png" width="240" alt="Media controls">
-  <img src="assets/weather.png" width="240" alt="Weather details">
-  <img src="assets/battery.png" width="240" alt="Battery details">
-</p>
+<table align="center">
+  <tr>
+    <td align="center" valign="middle"><img src="assets/media.png" width="225" alt="Media controls"></td>
+    <td align="center" valign="middle"><img src="assets/weather.png" width="225" alt="Weather details"></td>
+    <td align="center" valign="middle"><img src="assets/battery.png" width="225" alt="Battery details"></td>
+  </tr>
+</table>
 
 <p align="center">
   <a href="assets/appearance.png">Appearance settings</a> ·
